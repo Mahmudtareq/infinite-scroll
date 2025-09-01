@@ -1,103 +1,142 @@
-import Image from "next/image";
+"use client";
+
+import { Column } from "@/components/Column";
+import DataTable from "@/components/DataTable";
+import { Button } from "@/components/ui/button";
+import { useIntersection } from "@/hooks/useIntersection";
+import api from "@/lib/apiClient";
+import { Item, Paged } from "@/types/page";
+import {
+  getCoreRowModel,
+  getSortedRowModel,
+  useReactTable,
+} from "@tanstack/react-table";
+import { useCallback, useEffect, useRef, useState } from "react";
+import ShowListPage from "./api/items/show-list/page";
+
+const PAGE_SIZE = 10;
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const [rows, setRows] = useState<Item[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [isFetching, setIsFetching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [userScrolled, setUserScrolled] = useState(false);
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  // --- StrictMode + double-fire + duplicate-page guards ---
+  const didInitRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const lastLoadedPageRef = useRef(0);
+
+  useEffect(() => {
+    const onScroll = () => setUserScrolled(true);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const loadPage = useCallback(async (nextPage: number, replace = false) => {
+    // prevent overlapping requests
+    if (inFlightRef.current) return;
+
+    // don't re-load a page we've already appended unless replacing
+    if (!replace && nextPage <= lastLoadedPageRef.current) return;
+
+    inFlightRef.current = true;
+    setIsFetching(true);
+    setError(null);
+
+    try {
+      const res = await api.get<Paged<Item>>(
+        `/api/items?page=${nextPage}&limit=${PAGE_SIZE}`,
+        { revalidate: 0 }
+      );
+
+      setRows((prev) => (replace ? res.data : [...prev, ...res.data]));
+      setPage(nextPage);
+      setHasMore(res.nextPage !== null);
+      lastLoadedPageRef.current = nextPage;
+    } catch (e: any) {
+      setError(e?.message || "Failed to load data");
+    } finally {
+      setIsFetching(false);
+      inFlightRef.current = false;
+    }
+  }, []);
+
+  // less aggressive intersection to avoid instant trigger
+  const { ref: sentinelRef, isIntersecting } = useIntersection<HTMLDivElement>({
+    rootMargin: "0px 0px 200px 0px",
+    threshold: 0,
+  });
+
+  // initial load (StrictMode-safe)
+  useEffect(() => {
+    if (!userScrolled) return; // gate until user scrolls
+    if (!isIntersecting || isFetching || !hasMore) return;
+    void loadPage(page + 1);
+  }, [userScrolled, isIntersecting, isFetching, hasMore, page, loadPage]);
+
+  // ✅ Load ONLY page 1 on mount (StrictMode-safe)
+  useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
+    void loadPage(1, true);
+  }, [loadPage]);
+
+  const table = useReactTable({
+    data: rows,
+    columns: Column,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+  });
+
+  return (
+    <div className="p-4 space-y-4">
+      {/* <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">Infinite Scroll Demo</h1>
+        <Button
+          variant="outline"
+          onClick={() => {
+            lastLoadedPageRef.current = 0; // reset dupe guard
+            void loadPage(1, true);
+          }}
+          disabled={isFetching}
+        >
+          Refresh
+        </Button>
+      </div>
+
+      {!isFetching && rows.length === 0 && !error && (
+        <div className="text-sm text-muted-foreground border rounded-md p-6">
+          No data found.
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
+      )}
+
+      {error && (
+        <div className="text-sm text-red-600 border rounded-md p-4">
+          {error}
+        </div>
+      )}
+      <div className="max-w-md min-h-screen mx-auto mt-10 mb-5">
+        {rows.length > 0 && <DataTable table={table} />}
+      </div>
+
+      <div className="flex items-center justify-center py-4">
+        {isFetching && (
+          <span className="text-sm text-muted-foreground">Loading…</span>
+        )}
+        {!hasMore && rows.length > 0 && !isFetching && (
+          <span className="text-sm text-muted-foreground">
+            You’re all caught up.
+          </span>
+        )}
+      </div> */}
+
+      {/* Sentinel at the bottom */}
+      {/* <div ref={sentinelRef} aria-hidden /> */}
+
+      <ShowListPage />
     </div>
   );
 }
